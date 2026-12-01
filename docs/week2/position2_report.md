@@ -208,6 +208,7 @@ events.fire('edit.add', new SelectObjectOp(splat, instances, 'set'));
 
 Rules to respect:
 
+0. **Two ways in.** The plan names the existing `select.mask` event (`editor.ts:503`). It already accepts the sorted `Uint32Array` that `instanceIndices` returns, so `events.fire('select.mask', 'set', index.instanceIndices(objectId, splat.instances))` works with no new op; it just scans every instance (about 4-8 ms here). `SelectObjectOp` is the faster, object-aware version of the same thing; use either.
 1. **Pass `order`.** The editor Morton-reorders most PLY files on load, so label position is not editor row. Without `order` the wrong Gaussians are selected and nothing reports an error. For `.ssproj` or already ordered formats `source` is not a `PermutedChunkSource`, and `order` is `undefined`.
 2. **Do not cache `instanceIndices` across edits.** Delete, restore and separate change which instance holds which row; call it again for each click (1-3 ms).
 3. **Pivot.** The transform pivot stays at the layer's own frame, not the selected object's centre. For rotation about the object, set the local frame to the object's selection bound centre first (`SetLocalFrameOp`).
