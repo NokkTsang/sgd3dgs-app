@@ -9,7 +9,7 @@ Scope: prototype an in-memory `object_id -> Gaussian index/range` structure and 
 | Criterion | Selection state (`SelectObjectOp`) | One layer per object (`createLayer`) |
 | --- | --- | --- |
 | Memory for all 115 objects (reference scene) | 4.8 MiB index, one 10.9 MiB instance list | 115 x 10.9 MiB = **1,250 MiB** of instance buffers, before per-layer GPU state |
-| CPU time to bring up one object | 0.5-2.5 ms (add), 5.7-8.1 ms (set over an existing selection); op construction and apply, undo not included | 1.2-2.4 ms for `fromSubset` alone; plus palette remap, one new renderer placement and one `Compute` |
+| CPU time to bring up one object | 0.5-2.4 ms (add), 5.7-8.0 ms (set over an existing selection); op construction and apply, undo not included | 1.1-2.7 ms for `fromSubset` alone; plus palette remap, one new renderer placement and one `Compute` |
 | Undo | Existing op history, two bit changes | Needs add/remove-layer ops and layer lifecycle in history |
 | Transform | Existing `SplatsTransformHandler` (per-instance palette) | `EntityTransformOp`, one matrix, no per-instance work |
 | Draw state | One placement, as today | One placement and one `Compute` per object |
@@ -26,7 +26,7 @@ The layer path wins on one thing, transform cost, and the browser measurement (s
 | `apps/editor/src/object-index.ts` | `ObjectIndex`: CSR layout (`offsets[id]..offsets[id+1]` into one `rows` array) built by a counting sort from `uint16` labels. 4 bytes per Gaussian plus 4 per id, no Gaussian data copied. `rowsOf`, `rangesOf`, `instanceIndices`, reserved-id constants from `DATA_FORMAT.md`. |
 | `apps/editor/src/index-ranges.ts` | `IndexRanges.fromSortedIndices`: O(k) range construction. `fromPredicate` scans the whole domain. |
 | `apps/editor/src/edit-ops.ts` | `SelectObjectOp` (`add` / `remove` / `set`): same validity rules as `SelectOp` (locked and hidden instances are never touched), `add`/`remove` walk only the object's indices, `set` scans the flags only when something is already selected. Undo restores both bit changes. |
-| `apps/editor/test/object-index.mjs` | 7 checks wired into `npm test` (63 pass): range construction, grouping, Morton `order` mapping, instance mapping after removal and restoration, op set/add/remove/undo, `set` keeping selected members that follow an unselected one, locked instances. |
+| `apps/editor/test/object-index.mjs` | 8 checks wired into `npm test` (64 pass): range construction, grouping, Morton `order` mapping, instance mapping after removal and restoration, repeated source rows, op set/add/remove/undo, `set` keeping selected members that follow an unselected one, locked instances. |
 | `apps/editor/scripts/bench-object-selection.mjs` | The benchmark below. |
 | `scripts/derive_ramen_labels.py` | Derives an exploratory label array from the scene (section 3). |
 
@@ -58,18 +58,18 @@ node --no-warnings --import ./test/register.mjs scripts/bench-object-selection.m
 
 ## 4. Results
 
-Median of 9 runs after a warm-up; two full runs agreed within about 0.4 ms. Each selection timing covers building the op and applying it; the undo that restores the state for the next run is not timed, so these are one-way costs comparable to the `fromSubset` column.
+Median of 9 runs after a warm-up. Two full runs agree within about 0.2 ms except the `fromSubset` column (up to 0.7 ms, allocation noise) and the first row of the first run (warm-up). Each selection timing covers building the op and applying it; the undo that restores the state for the next run is not timed, so these are one-way costs comparable to the `fromSubset` column. Every `set` row starts from a different, non-overlapping object's selection, so it measures a real replacement.
 
-One-time costs: `ObjectIndex.build` **6.4 ms**, 4.83 MiB. Identity check of an untouched layer: 0.56 ms.
+One-time costs: `ObjectIndex.build` **6.5 ms**, 4.83 MiB. Identity check of an untouched layer: 0.58 ms.
 
 | Object | Gaussians | Runs | Row span (K) | scan + `SelectOp` set (ms) | index + `SelectObjectOp` set (ms) | index + `SelectObjectOp` add (ms) | Mapping on a layer with 1% removed (ms) | `fromSubset` layer (ms) | Layer instance memory (MiB) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 34 | 502 | 163 | 468 | 6.9 | 6.2 | 0.58 | 1.39 | 1.3 | 10.9 |
-| 89 | 2,105 | 419 | 111 | 7.8 | 5.7 | 0.48 | 1.33 | 1.2 | 10.9 |
-| 62 | 5,867 | 1,152 | 1,148 | 8.3 | 6.2 | 0.60 | 1.34 | 1.2 | 10.9 |
-| 150 | 12,257 | 2,191 | 1,109 | 8.4 | 6.2 | 0.61 | 1.45 | 1.3 | 10.9 |
-| 1 | 222,962 | 13,971 | 1,242 | 10.2 | 8.1 | 2.49 | 2.50 | 2.4 | 10.9 |
-| 108 (yellow bowl) | 61,547 | 3,737 | 1,073 | 8.8 | 6.6 | 1.06 | 1.66 | 1.4 | 10.9 |
+| 34 | 502 | 163 | 468 | 6.7 | 6.2 | 0.60 | 0.89 | 1.1 | 10.9 |
+| 89 | 2,105 | 419 | 111 | 7.8 | 5.7 | 0.48 | 0.96 | 1.7 | 10.9 |
+| 62 | 5,867 | 1,152 | 1,148 | 8.6 | 6.2 | 0.56 | 0.86 | 1.2 | 10.9 |
+| 150 | 12,257 | 2,191 | 1,109 | 8.5 | 6.2 | 0.61 | 0.93 | 1.4 | 10.9 |
+| 1 | 222,962 | 13,971 | 1,242 | 10.3 | 8.0 | 2.38 | 1.23 | 2.7 | 10.9 |
+| 108 (yellow bowl) | 61,547 | 3,737 | 1,073 | 8.8 | 6.7 | 1.00 | 1.02 | 1.5 | 10.9 |
 
 - **scan + `SelectOp`** is the baseline with existing code: find the object's rows by scanning the labels, then `SelectOp` scans every instance.
 - **`set` with a prior selection** is dominated by one scan of the flags to find the selection to clear (about 5 ms, including a membership test for every instance). With nothing selected, `set` costs the same as `add`.
@@ -208,14 +208,14 @@ await splat.scene.commandQueue.enqueue(async (ctx) => {
 | `ObjectIndex.build(labels, order?)` | Build once, about 7 ms for 1.27 M Gaussians. `labels.length` must equal the layer's row count. |
 | `index.ids()` | Ids that own at least one Gaussian, ascending. Ids 0, 65534 and 65535 are reserved (background, ambiguous, unknown); the panel should not list them as movable objects. |
 | `index.count(id)` | Number of Gaussians of an object (for a "selected count" label). |
-| `index.instanceIndices(id, splat.instances)` | The object's instances in this layer, ascending. Always use this rather than raw rows. |
+| `index.instanceIndices(id, splat.instances)` | The object's instances in this layer, ascending, including every instance of a row that several instances share. Always use this rather than raw rows. |
 | `new SelectObjectOp(splat, instances, 'set' \| 'add' \| 'remove')` | `set` replaces the selection with the object, `add` and `remove` keep the rest. Locked/hidden Gaussians are never touched. Undo restores the previous selection. |
 
 Rules to respect:
 
 0. **Two ways in.** The plan names the existing `select.mask` event (`editor.ts:503`). It already accepts the sorted `Uint32Array` that `instanceIndices` returns, so `events.fire('select.mask', 'set', index.instanceIndices(objectId, splat.instances))` works with no new op; it just scans every instance (about 4-8 ms here). `select.mask` builds its `SelectOp` when the event fires, outside the command queue, so it has the same two-quick-clicks caveat as above; from code already running in a command slot use `select.applyMask` (`editor.ts:513`) instead. `SelectObjectOp` is the faster, object-aware version of the same thing; use either, but build it inside a queue slot as in the example.
 1. **Pass `order`.** The editor Morton-reorders most PLY files on load, so label position is not editor row. Without `order` the wrong Gaussians are selected and nothing reports an error. For `.ssproj` or already ordered formats `source` is not a `PermutedChunkSource`, and `order` is `undefined`.
-2. **Do not cache `instanceIndices` across edits.** Delete, restore and separate change which instance holds which row; call it again for each click (1-3 ms).
+2. **Do not cache `instanceIndices` across edits.** Delete, restore and separate change which instance holds which row; call it again for each click (about 1 ms).
 3. **Pivot.** The transform pivot stays at the layer's own frame, not the selected object's centre. For rotation about the object, set the local frame to the object's selection bound centre first (`SetLocalFrameOp`).
 4. **Fixture.** Until the real `object_id.npy` exists, any `uint16` array of the right length works; `scripts/derive_ramen_labels.py` makes an exploratory one for the ramen scene (not committed; label arrays are never committed).
 5. **Tests.** `apps/editor/test/object-index.mjs` shows the expected calls with a stub layer.

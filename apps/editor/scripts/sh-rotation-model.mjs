@@ -90,5 +90,5 @@ for (const theta of angles) {
     }
     const mean = (v) => v.reduce((s, x) => s + x, 0) / v.length;
     const wmean = delta.reduce((s, x, i) => s + x * weight[i], 0) / weight.reduce((s, x) => s + x, 0);
-    console.log(`| ${theta} | ${mean(mag).toFixed(1)} | ${mean(delta).toFixed(1)} | ${quantile(delta, 0.95).toFixed(1)} | ${Math.max(...delta).toFixed(1)} | ${wmean.toFixed(1)} |`);
+    console.log(`| ${theta} | ${mean(mag).toFixed(1)} | ${mean(delta).toFixed(1)} | ${quantile(delta, 0.95).toFixed(1)} | ${delta.reduce((m, x) => (x > m ? x : m), -Infinity).toFixed(1)} | ${wmean.toFixed(1)} |`);
 }

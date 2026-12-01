@@ -130,7 +130,9 @@ const picks = [...new Set([bySize[0], bySize[Math.floor(bySize.length * 0.25)], 
 
 const source = new GaussianInstances(device, N);
 const splat = makeSplat(source);
-const previous = index.rowsOf(bySize[Math.floor(bySize.length * 0.5)] === picks[0] ? bySize[1] : bySize[Math.floor(bySize.length * 0.5)]);
+const priorId = bySize[Math.floor(bySize.length * 0.5)];
+// a prior selection that is never the object being selected, so 'set' really replaces it
+const priorRows = (id) => index.rowsOf(id === priorId ? bySize[1] : priorId);
 
 // selection-state: baseline scans the labels for the rows, then SelectOp scans the instances
 const scanRows = (id) => {
@@ -154,7 +156,7 @@ for (const id of picks) {
     const spanK = ((rows[rows.length - 1] - rows[0] + 1) / 1000).toFixed(0);
 
     // start every run from the same prior selection (another object), undone after
-    const prior = new SelectObjectOp(splat, previous, 'add');
+    const prior = new SelectObjectOp(splat, priorRows(id), 'add');
     await prior.do();
     // measured: build the op and apply it; undo is returned as untimed teardown
     const runSet = async (build) => {

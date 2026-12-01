@@ -75,6 +75,19 @@ const checks = {
         assert.ok(removed.sourceRow.length === 1);
     },
 
+    'instanceIndices returns every instance of a repeated source row'() {
+        const index = ObjectIndex.build(Uint16Array.of(1, 2, 1));
+        const instances = GaussianInstances.fromRecords(
+            device,
+            3,
+            Uint32Array.of(0, 0, 2),
+            new Uint8Array(3),
+            new Uint32Array(3)
+        );
+        assert.deepEqual(Array.from(index.instanceIndices(1, instances)), [0, 1, 2]);
+        assert.deepEqual(Array.from(index.instanceIndices(2, instances)), []);
+    },
+
     async 'SelectObjectOp set replaces the selection and undo restores it'() {
         const splat = makeSplat(8);
         splat.instances.setBits(IndexRanges.fromSortedIndices([0, 1]), State.selected);

@@ -89,8 +89,9 @@ class ObjectIndex {
     }
 
     // Ascending *instance* indices of an object's rows in a layer. Rows the layer
-    // no longer holds are skipped. An untouched layer is the identity map, so the
-    // rows are returned as they are; otherwise one inverse map is built per call.
+    // no longer holds are skipped, and a row referenced by several instances
+    // yields all of them. An untouched layer is the identity map, so the rows are
+    // returned as they are; otherwise one membership pass over the instances.
     instanceIndices(id: number, instances: GaussianInstances): Uint32Array {
         const rows = this.rowsOf(id);
         if (instances.count === this.numRows && ObjectIndex.isIdentity(instances)) {
@@ -98,17 +99,16 @@ class ObjectIndex {
         }
 
         const { sourceRow, count } = instances;
-        const inverse = new Int32Array(this.numRows).fill(-1);
-        for (let i = 0; i < count; ++i) {
-            inverse[sourceRow[i]] = i;
-        }
-        const mapped = new Uint32Array(rows.length);
-        let n = 0;
+        const member = new Uint8Array(this.numRows);
         for (let k = 0; k < rows.length; ++k) {
-            const instance = inverse[rows[k]];
-            if (instance >= 0) mapped[n++] = instance;
+            member[rows[k]] = 1;
         }
-        return mapped.subarray(0, n).sort();
+        const mapped = new Uint32Array(count);
+        let n = 0;
+        for (let i = 0; i < count; ++i) {
+            if (member[sourceRow[i]]) mapped[n++] = i;
+        }
+        return mapped.subarray(0, n);
     }
 
     // instance i references row i for every instance
