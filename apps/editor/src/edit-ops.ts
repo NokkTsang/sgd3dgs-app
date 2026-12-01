@@ -200,9 +200,10 @@ class SelectObjectOp {
             this.toDeselect = empty;
         } else {
             const isMember = sortedPredicate(instances);
+            // isMember must see every index in order: its cursor only advances when called
             this.toDeselect = IndexRanges.fromPredicate(
                 splat.instances.count,
-                (i) => state[i] === State.selected && !isMember(i)
+                (i) => !isMember(i) && state[i] === State.selected
             );
         }
     }

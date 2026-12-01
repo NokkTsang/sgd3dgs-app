@@ -55,14 +55,18 @@ const readPlyColumns = (path, wanted) => {
 };
 
 const median = (values) => values.slice().sort((a, b) => a - b)[Math.floor(values.length / 2)];
+// fn may return a teardown function; it runs after the measurement and is not timed
 const time = async (fn, runs = 9) => {
-    await fn();
-    const samples = [];
-    for (let i = 0; i < runs; ++i) {
+    const run = async () => {
         const t = performance.now();
-        await fn();
-        samples.push(performance.now() - t);
-    }
+        const teardown = await fn();
+        const elapsed = performance.now() - t;
+        if (typeof teardown === 'function') await teardown();
+        return elapsed;
+    };
+    await run();
+    const samples = [];
+    for (let i = 0; i < runs; ++i) samples.push(await run());
     return median(samples);
 };
 const fmt = (ms) => (ms < 10 ? ms.toFixed(2) : ms.toFixed(1));
@@ -152,10 +156,11 @@ for (const id of picks) {
     // start every run from the same prior selection (another object), undone after
     const prior = new SelectObjectOp(splat, previous, 'add');
     await prior.do();
+    // measured: build the op and apply it; undo is returned as untimed teardown
     const runSet = async (build) => {
         const op = build();
         await op.do();
-        await op.undo();
+        return () => op.undo();
     };
     const scanMs = await time(() => runSet(() => new SelectOp(splat, 'set', scanRows(id))));
     const setMs = await time(() => runSet(() => new SelectObjectOp(splat, index.instanceIndices(id, source), 'set')));

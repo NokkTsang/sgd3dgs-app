@@ -81,8 +81,17 @@ const experiment = async (params) => {
         const b64 = findImage(await call('render_view', { width: W, height: H, format: 'png', ...pose, ...extra }));
         return { img: await decode(b64), b64 };
     };
-    // the first frames after an edit are still converging (stochastic culling, sort)
-    const settle = async (pose, extra) => { await render(pose, extra); await render(pose, extra); return render(pose, extra); };
+    // the first frames after an edit are still converging (stochastic culling, sort):
+    // return only once two consecutive frames agree
+    const settle = async (pose, extra) => {
+        let previous = await render(pose, extra);
+        for (let i = 0; i < 40; i++) {
+            const current = await render(pose, extra);
+            if (diff(previous.img, current.img).mean < 0.05) return current;
+            previous = current;
+        }
+        throw new Error('Render did not converge within 40 comparisons');
+    };
     const time = async (fn) => { const t = performance.now(); const r = await fn(); return [+(performance.now() - t).toFixed(1), r]; };
     const rotY = (v, p, deg) => {
         const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);

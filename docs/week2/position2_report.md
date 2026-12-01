@@ -9,7 +9,7 @@ Scope: prototype an in-memory `object_id -> Gaussian index/range` structure and 
 | Criterion | Selection state (`SelectObjectOp`) | One layer per object (`createLayer`) |
 | --- | --- | --- |
 | Memory for all 115 objects (reference scene) | 4.8 MiB index, one 10.9 MiB instance list | 115 x 10.9 MiB = **1,250 MiB** of instance buffers, before per-layer GPU state |
-| CPU time to bring up one object | 0.5-3.8 ms (add), 4.6-8.1 ms (set over an existing selection) | 1.1-2.9 ms for `fromSubset` alone; plus palette remap, one new renderer placement and one `Compute` |
+| CPU time to bring up one object | 0.5-2.5 ms (add), 5.7-8.1 ms (set over an existing selection); op construction and apply, undo not included | 1.2-2.4 ms for `fromSubset` alone; plus palette remap, one new renderer placement and one `Compute` |
 | Undo | Existing op history, two bit changes | Needs add/remove-layer ops and layer lifecycle in history |
 | Transform | Existing `SplatsTransformHandler` (per-instance palette) | `EntityTransformOp`, one matrix, no per-instance work |
 | Draw state | One placement, as today | One placement and one `Compute` per object |
@@ -17,7 +17,7 @@ Scope: prototype an in-memory `object_id -> Gaussian index/range` structure and 
 
 The CPU cost of either path is a few milliseconds and is not the deciding factor. **Memory is**: `GaussianInstances.fromSubset` sizes every layer to the *source capacity*, not the subset (`gaussian-instances.ts:130`), because `RestoreMissingInstancesOp` scans the full row count. An object of 500 Gaussians therefore costs as much instance memory as the whole scene.
 
-The layer path wins on one thing, transform cost, and the browser measurement (section 8) puts a number on it: an entity transform takes 1.7 ms, a palette transform of the 164K-Gaussian bowl region 13.5 ms (undo 8.3 ms), and of all 1.27 M Gaussians 21.8 ms, because the palette path scans every instance (`splats-transform-handler.ts:110`, `edit-ops.ts:381`, `edit-ops.ts:412`). That is a one-off cost per committed edit, not per drag frame, so it is not a blocker.
+The layer path wins on one thing, transform cost, and the browser measurement (section 8) puts a number on it: an entity transform takes 1.7 ms, a palette transform of the 164K-Gaussian bowl region 13.5 ms (undo 8.3 ms), and of all 1.27 M Gaussians 21.8 ms, because the palette path scans every instance (`splats-transform-handler.ts:110`, `edit-ops.ts:382`, `edit-ops.ts:413`). That is a one-off cost per committed edit, not per drag frame, so it is not a blocker.
 
 ## 2. What Was Built
 
@@ -26,7 +26,7 @@ The layer path wins on one thing, transform cost, and the browser measurement (s
 | `apps/editor/src/object-index.ts` | `ObjectIndex`: CSR layout (`offsets[id]..offsets[id+1]` into one `rows` array) built by a counting sort from `uint16` labels. 4 bytes per Gaussian plus 4 per id, no Gaussian data copied. `rowsOf`, `rangesOf`, `instanceIndices`, reserved-id constants from `DATA_FORMAT.md`. |
 | `apps/editor/src/index-ranges.ts` | `IndexRanges.fromSortedIndices`: O(k) range construction. `fromPredicate` scans the whole domain. |
 | `apps/editor/src/edit-ops.ts` | `SelectObjectOp` (`add` / `remove` / `set`): same validity rules as `SelectOp` (locked and hidden instances are never touched), `add`/`remove` walk only the object's indices, `set` scans the flags only when something is already selected. Undo restores both bit changes. |
-| `apps/editor/test/object-index.mjs` | 6 checks wired into `npm test` (62 pass): range construction, grouping, Morton `order` mapping, instance mapping after removal and restoration, op set/add/remove/undo, locked instances. |
+| `apps/editor/test/object-index.mjs` | 7 checks wired into `npm test` (63 pass): range construction, grouping, Morton `order` mapping, instance mapping after removal and restoration, op set/add/remove/undo, `set` keeping selected members that follow an unselected one, locked instances. |
 | `apps/editor/scripts/bench-object-selection.mjs` | The benchmark below. |
 | `scripts/derive_ramen_labels.py` | Derives an exploratory label array from the scene (section 3). |
 
@@ -58,22 +58,22 @@ node --no-warnings --import ./test/register.mjs scripts/bench-object-selection.m
 
 ## 4. Results
 
-Median of 9 runs after a warm-up; two full runs agreed within about 0.5 ms.
+Median of 9 runs after a warm-up; two full runs agreed within about 0.4 ms. Each selection timing covers building the op and applying it; the undo that restores the state for the next run is not timed, so these are one-way costs comparable to the `fromSubset` column.
 
-One-time costs: `ObjectIndex.build` **6.9 ms**, 4.83 MiB. Identity check of an untouched layer: 0.58 ms.
+One-time costs: `ObjectIndex.build` **6.4 ms**, 4.83 MiB. Identity check of an untouched layer: 0.56 ms.
 
 | Object | Gaussians | Runs | Row span (K) | scan + `SelectOp` set (ms) | index + `SelectObjectOp` set (ms) | index + `SelectObjectOp` add (ms) | Mapping on a layer with 1% removed (ms) | `fromSubset` layer (ms) | Layer instance memory (MiB) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 34 | 502 | 163 | 468 | 6.9 | 5.4 | 0.59 | 1.50 | 1.1 | 10.9 |
-| 89 | 2,105 | 419 | 111 | 8.6 | 4.8 | 0.51 | 1.40 | 1.1 | 10.9 |
-| 62 | 5,867 | 1,152 | 1,148 | 8.6 | 4.7 | 0.64 | 1.36 | 1.9 | 10.9 |
-| 150 | 12,257 | 2,191 | 1,109 | 8.6 | 4.8 | 0.70 | 1.42 | 1.3 | 10.9 |
-| 1 | 222,962 | 13,971 | 1,242 | 11.7 | 7.7 | 3.58 | 2.54 | 2.8 | 10.9 |
-| 108 (yellow bowl) | 61,547 | 3,737 | 1,073 | 9.4 | 5.4 | 1.35 | 1.65 | 1.4 | 10.9 |
+| 34 | 502 | 163 | 468 | 6.9 | 6.2 | 0.58 | 1.39 | 1.3 | 10.9 |
+| 89 | 2,105 | 419 | 111 | 7.8 | 5.7 | 0.48 | 1.33 | 1.2 | 10.9 |
+| 62 | 5,867 | 1,152 | 1,148 | 8.3 | 6.2 | 0.60 | 1.34 | 1.2 | 10.9 |
+| 150 | 12,257 | 2,191 | 1,109 | 8.4 | 6.2 | 0.61 | 1.45 | 1.3 | 10.9 |
+| 1 | 222,962 | 13,971 | 1,242 | 10.2 | 8.1 | 2.49 | 2.50 | 2.4 | 10.9 |
+| 108 (yellow bowl) | 61,547 | 3,737 | 1,073 | 8.8 | 6.6 | 1.06 | 1.66 | 1.4 | 10.9 |
 
 - **scan + `SelectOp`** is the baseline with existing code: find the object's rows by scanning the labels, then `SelectOp` scans every instance.
-- **`set` with a prior selection** is dominated by one scan of the flags to find the selection to clear (about 4 ms). With nothing selected, `set` costs the same as `add`.
-- **`add`** is O(object size) apart from the identity check, 0.5-0.7 ms for objects up to 12 K Gaussians.
+- **`set` with a prior selection** is dominated by one scan of the flags to find the selection to clear (about 5 ms, including a membership test for every instance). With nothing selected, `set` costs the same as `add`.
+- **`add`** is O(object size) apart from the identity check, 0.5-0.6 ms for objects up to 12 K Gaussians.
 - **Bowl label.** Label 108 was identified by selecting the box around it in the editor and rendering it: the region contains the yellow bowl with its food. The "yellowest label by mean colour" heuristic picked label 238 (2,159 Gaussians, a small yellow part), which is not the bowl. The exploratory label is still **not verified against the reference masks**; confirm the id once a method run produces `object_id.npy`.
 
 At 60 fps a frame is 16.7 ms. Every case above fits in one frame on the CPU, so the selection data structure is not a bottleneck on this scene. The remaining cost of a selection is the flag upload (dirty span up to the full row span, 111 K to 1,242 K rows, i.e. up to about 1.2 MB at one byte per instance) and the bound recomputation in `updateState`; section 8 shows the editor's existing GPU selection (`select_property`) at about 20 ms per call, the same order as the CPU numbers here.
@@ -83,7 +83,7 @@ At 60 fps a frame is 16.7 ms. Every case above fits in one frame on the CPU, so 
 - `apps/editor/src/gaussian-instances.ts:123-130`: `fromSubset`, capacity-sized layer.
 - `apps/editor/src/splat.ts:290`: `createLayer` shares static data but allocates its own palettes and instance list.
 - `apps/editor/src/projected-splat-renderer.ts:397`, `:610`: one placement and one `Compute` per layer.
-- `apps/editor/src/edit-ops.ts:122` (`SelectOp`, full-instance scan), `:174` (`SelectObjectOp`), `:332` (`EntityTransformOp`), `:362` (`SplatsTransformOp`).
+- `apps/editor/src/edit-ops.ts:122` (`SelectOp`, full-instance scan), `:174` (`SelectObjectOp`), `:333` (`EntityTransformOp`), `:363` (`SplatsTransformOp`).
 - `apps/editor/src/splats-transform-handler.ts:86-125`: transform start allocates palette entries for selected instances only.
 - `apps/editor/src/splat.ts:434`: the pivot is the layer's own frame, not the selection. After selecting an object, set the local frame to its bound centre (`SetLocalFrameOp`) to rotate about the object; otherwise it rotates about the layer origin.
 
@@ -106,7 +106,7 @@ At 60 fps a frame is 16.7 ms. Every case above fits in one frame on the CPU, so 
 
 The Week 1 SH test could not run on `Apartment.ply` (degree 0). The ramen scene has `f_rest_0..44`, so it was run here.
 
-**Setup.** Chrome 158.0.8127.37 on the Week 1 machine (RTX 5080), editor `dist` build, driven through the editor's WebMCP tools. Camera fixed at the bowl, pivot at the bowl region centre, rotation about world +Y. "Region" is a world-space box around the bowl selected with `select_property`; it holds 163,962 Gaussians and also clips part of the table and the nori, so it is a stand-in for the object, not the object. Renders are 640x480; all differences are mean absolute RGB difference in 0-255 units. Frames are only compared after they have converged (see risk 6).
+**Setup.** Chrome 158.0.8127.37 on the Week 1 machine (RTX 5080), editor `dist` build, driven through the editor's WebMCP tools. Camera fixed at the bowl, pivot at the bowl region centre, rotation about world +Y. "Region" is a world-space box around the bowl selected with `select_property`; it holds 163,962 Gaussians and also clips part of the table and the nori, so it is a stand-in for the object, not the object. Renders are 640x480; all differences are mean absolute RGB difference in 0-255 units. The results in 8.1-8.4 were collected with a script that took the third render after each edit without checking that frames agreed; only the post-import state was verified (risk 6). `browser-sh-rotation.mjs` now returns a frame only after two consecutive frames differ by less than 0.05 and fails otherwise, but **the browser measurements have not been re-run with that check**, so treat these numbers as provisional until they are.
 
 ### 8.1 SH turns with the object, on both transform paths
 
@@ -192,9 +192,14 @@ const source = splat.resource.source;
 const order = source instanceof PermutedChunkSource ? source.order : undefined;
 const index = ObjectIndex.build(labels, order);
 
-// per click in the object list
-const instances = index.instanceIndices(objectId, splat.instances);
-events.fire('edit.add', new SelectObjectOp(splat, instances, 'set'));
+// per click in the object list: map the indices and build the op inside one
+// command slot, so the selection flags it records are the ones at that moment.
+// Building it outside the queue lets two quick clicks both record "nothing to
+// deselect", and 'set' then leaves both objects selected.
+await splat.scene.commandQueue.enqueue(async (ctx) => {
+    const instances = index.instanceIndices(objectId, splat.instances);
+    await ctx.apply(new SelectObjectOp(splat, instances, 'set'));
+});
 // then the existing transform tools act on the selection
 ```
 
@@ -208,7 +213,7 @@ events.fire('edit.add', new SelectObjectOp(splat, instances, 'set'));
 
 Rules to respect:
 
-0. **Two ways in.** The plan names the existing `select.mask` event (`editor.ts:503`). It already accepts the sorted `Uint32Array` that `instanceIndices` returns, so `events.fire('select.mask', 'set', index.instanceIndices(objectId, splat.instances))` works with no new op; it just scans every instance (about 4-8 ms here). `SelectObjectOp` is the faster, object-aware version of the same thing; use either.
+0. **Two ways in.** The plan names the existing `select.mask` event (`editor.ts:503`). It already accepts the sorted `Uint32Array` that `instanceIndices` returns, so `events.fire('select.mask', 'set', index.instanceIndices(objectId, splat.instances))` works with no new op; it just scans every instance (about 4-8 ms here). `select.mask` builds its `SelectOp` when the event fires, outside the command queue, so it has the same two-quick-clicks caveat as above; from code already running in a command slot use `select.applyMask` (`editor.ts:513`) instead. `SelectObjectOp` is the faster, object-aware version of the same thing; use either, but build it inside a queue slot as in the example.
 1. **Pass `order`.** The editor Morton-reorders most PLY files on load, so label position is not editor row. Without `order` the wrong Gaussians are selected and nothing reports an error. For `.ssproj` or already ordered formats `source` is not a `PermutedChunkSource`, and `order` is `undefined`.
 2. **Do not cache `instanceIndices` across edits.** Delete, restore and separate change which instance holds which row; call it again for each click (1-3 ms).
 3. **Pivot.** The transform pivot stays at the layer's own frame, not the selected object's centre. For rotation about the object, set the local frame to the object's selection bound centre first (`SetLocalFrameOp`).

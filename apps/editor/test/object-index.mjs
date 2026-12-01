@@ -87,6 +87,16 @@ const checks = {
         assert.equal(splat.instances.numSelected, 2);
     },
 
+    async 'SelectObjectOp set keeps selected members that follow an unselected member'() {
+        const splat = makeSplat(8);
+        splat.instances.setBits(IndexRanges.fromSortedIndices([0, 5]), State.selected);
+        const op = new SelectObjectOp(splat, Uint32Array.of(1, 5), 'set');
+        await op.do();
+        assert.deepEqual(selected(splat), [1, 5]);
+        await op.undo();
+        assert.deepEqual(selected(splat), [0, 5]);
+    },
+
     async 'SelectObjectOp add and remove leave other selection and locked instances alone'() {
         const splat = makeSplat(8);
         splat.instances.setBits(IndexRanges.fromSortedIndices([0]), State.selected);
