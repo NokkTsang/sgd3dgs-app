@@ -4,16 +4,61 @@
 // Week 3: also answers 'objects.idOf' and 'objects.pick' so the object-click tool can
 // select a whole object by clicking one of its Gaussians in the viewport, and holds
 // the pick mode (single pixel or 5 x 5 vote) the tool reads.
+// Week 4: label views to inspect the labels in the viewport - colour by object,
+// object boundaries, unknown/background content and the selection - as a
+// render-time recolouring (label-view.ts); the source colours are never changed.
 // Moving and undo are left entirely to the existing transform tools.
 
 import { Button, Container, Label } from '@playcanvas/pcui';
+import { createChunkDataPool } from '@playcanvas/splat-transform';
+import type { ChunkSource } from '@playcanvas/splat-transform';
 
 import type { Events } from '../events';
 import { PermutedChunkSource } from '../io';
+import {
+    LABEL_VIEW_MODES,
+    defaultBoundaryCell,
+    labelCodes,
+    labelCodeStats,
+    markBoundaries
+} from '../label-view';
+import type { LabelViewMode } from '../label-view';
 import { isReservedObjectId, ObjectIndex } from '../object-index';
 import { PICK_RADIUS_VOTE } from '../pick-vote';
 import { readUint16Npy } from '../sgd3dgs/npy';
 import type { Splat } from '../splat';
+
+// x, y, z of every static row (editor row order: a PermutedChunkSource reads
+// through its Morton order), stride 3, read chunk by chunk from the retained
+// source - the gpu holds the only other copy
+const readPositions = async (source: ChunkSource) => {
+    const { numGaussians, chunkSize, layouts } = source.meta;
+    const positions = new Float32Array(numGaussians * 3);
+    const pool = createChunkDataPool({ chunkSize });
+    try {
+        for (let chunkIndex = 0; chunkIndex * chunkSize < numGaussians; ++chunkIndex) {
+            const count = Math.min(chunkSize, numGaussians - chunkIndex * chunkSize);
+            const position = pool.acquire('position', layouts.position, count);
+            try {
+                await source.read({ chunkIndex, position });
+                positions.set(new Float32Array(position.data, 0, count * 3), chunkIndex * chunkSize * 3);
+            } finally {
+                position.release();
+            }
+        }
+    } finally {
+        pool.trim(0);
+    }
+    return positions;
+};
+
+const LABEL_VIEW_TEXT: Record<LabelViewMode, string> = {
+    off: 'View: normal',
+    objects: 'View: objects',
+    boundary: 'View: boundaries',
+    unknown: 'View: unknown / background',
+    selection: 'View: selection'
+};
 
 // the subset of a schema-0.1 manifest object this panel needs
 // (full schema: schemas/scene-manifest-0.1.schema.json)
@@ -57,10 +102,39 @@ class ObjectPanel extends Container {
         });
         events.function('objects.pickRadius', () => pickRadius);
 
-        // the pick mode and the status line stack like the object list below them
+        // week 4 experiment, off by default: skip Gaussians whose alpha at the
+        // clicked pixel is below a threshold, so a nearly invisible Gaussian in
+        // front of an object no longer wins the click
+        const PICK_MIN_ALPHA = 0.1;
+        let pickMinAlpha = 0;
+        const faintMode = new Button({ text: 'Faint Gaussians: clickable' });
+        const showFaintMode = () => {
+            faintMode.text = pickMinAlpha > 0 ? `Faint Gaussians: skipped (α < ${pickMinAlpha})` : 'Faint Gaussians: clickable';
+        };
+        faintMode.on('click', () => {
+            pickMinAlpha = pickMinAlpha ? 0 : PICK_MIN_ALPHA;
+            showFaintMode();
+        });
+        events.function('objects.pickMinAlpha', () => pickMinAlpha);
+        events.on('objects.setPickMinAlpha', (value: number) => {
+            pickMinAlpha = value > 0 && value < 1 ? value : 0;
+            showFaintMode();
+        });
+
+        // week 4: label views (label-view.ts), a render-time recolouring only -
+        // the Gaussians' own colours, export and picking are untouched. The
+        // button cycles the modes; 'labels.setViewMode' sets one directly
+        let labelView: LabelViewMode = 'off';
+        const viewButton = new Button({ text: LABEL_VIEW_TEXT.off });
+        const viewStatus = new Label({ text: '' });
+
+        // the controls stack like the object list below them
         const controls = new Container({ flex: true });
         controls.append(pickMode);
+        controls.append(faintMode);
         controls.append(status);
+        controls.append(viewButton);
+        controls.append(viewStatus);
 
         // container that will hold one button per object
         const list = new Container({ flex: true });
@@ -116,6 +190,143 @@ class ObjectPanel extends Container {
             }
             return index;
         };
+
+        // ---- label views -------------------------------------------------------
+        // manifest object ids in manifest order: their slot picks the view colour
+        let listedIds: number[] = [];
+        // every new code array gets a new version, so the renderer re-uploads it
+        let codesVersion = 0;
+        // bumped when labels are reloaded, so a boundary pass still running for
+        // the old labels does not publish its result
+        let generation = 0;
+        // null: defaultBoundaryCell (0.5% of the listed objects' robust bounds diagonal)
+        let boundaryCell: number | null = null;
+        type Codes = {
+            version: number;
+            bytes: Uint8Array;
+            words: Uint32Array;
+            numRows: number;
+            boundary: 'none' | 'pending' | 'done' | 'failed';
+            positions?: Float32Array;
+            cell?: number;
+            boundaryCount?: number;
+            boundaryMs?: number;
+            error?: string;
+        };
+        let codesBySource = new WeakMap<object, Codes>();
+
+        const updateViewStatus = () => {
+            const splat = activeSplat();
+            const codes = splat && codesFor(splat, false);
+            const n = (v: number) => v.toLocaleString('en-US');
+            if (labelView === 'off' || labelView === 'selection') {
+                viewStatus.text = '';
+            } else if (!codes) {
+                viewStatus.text = 'Load labels for this layer to use this view';
+            } else if (labelView === 'boundary' && codes.boundary !== 'done') {
+                viewStatus.text =
+                    codes.boundary === 'failed' ? `Boundaries failed: ${codes.error}` : 'Finding boundaries…';
+            } else {
+                const s = labelCodeStats(codes.bytes, codes.numRows);
+                viewStatus.text =
+                    labelView === 'objects'
+                        ? `${n(s.objects)} in objects · ${n(s.unknown)} unknown · ${n(s.background)} background`
+                        : labelView === 'unknown'
+                          ? `${n(s.unknown)} unknown (magenta) · ${n(s.background)} background (amber)`
+                          : `${n(s.boundary)} boundary Gaussians · cell ${codes.cell.toPrecision(3)} · ${Math.round(codes.boundaryMs)} ms`;
+            }
+        };
+
+        // reads the layer's positions once, then marks the boundary band
+        const computeBoundaries = async (source: ChunkSource, codes: Codes) => {
+            const started = generation;
+            codes.boundary = 'pending';
+            updateViewStatus();
+            try {
+                const t0 = performance.now();
+                codes.positions ??= await readPositions(source);
+                if (started !== generation) return;
+                const cell = boundaryCell ?? defaultBoundaryCell(codes.bytes, codes.positions, codes.numRows);
+                codes.boundaryCount = markBoundaries(codes.bytes, codes.positions, codes.numRows, cell);
+                codes.cell = cell;
+                codes.boundaryMs = performance.now() - t0;
+                codes.boundary = 'done';
+                codes.version = ++codesVersion;
+                events.fire('labels.codesChanged');
+            } catch (err) {
+                codes.boundary = 'failed';
+                codes.error = (err as Error).message;
+            }
+            updateViewStatus();
+        };
+
+        // the label class bytes of `splat`'s resource, built on first use; with
+        // `ensureBoundaries` the boundary view's band is started if missing
+        function codesFor(splat: Splat, ensureBoundaries = true): Codes | null {
+            const index = objectIndexFor(splat);
+            if (typeof index === 'string') return null;
+            const source = splat.resource.source;
+            let codes = codesBySource.get(source);
+            if (!codes) {
+                const bytes = labelCodes(index, listedIds);
+                codes = {
+                    version: ++codesVersion,
+                    bytes,
+                    words: new Uint32Array(bytes.buffer),
+                    numRows: index.numRows,
+                    boundary: 'none'
+                };
+                codesBySource.set(source, codes);
+            }
+            if (ensureBoundaries && labelView === 'boundary' && codes.boundary === 'none') {
+                computeBoundaries(source, codes);
+            }
+            return codes;
+        }
+
+        const setLabelView = (mode: LabelViewMode) => {
+            if (!LABEL_VIEW_MODES.includes(mode) || mode === labelView) return;
+            labelView = mode;
+            viewButton.text = LABEL_VIEW_TEXT[mode];
+            const splat = activeSplat();
+            if (splat) codesFor(splat);
+            updateViewStatus();
+            events.fire('labels.viewMode', mode);
+        };
+        viewButton.on('click', () => {
+            setLabelView(LABEL_VIEW_MODES[(LABEL_VIEW_MODES.indexOf(labelView) + 1) % LABEL_VIEW_MODES.length]);
+        });
+
+        // read by the renderer every frame (projected-splat-renderer.ts)
+        events.function('labels.viewMode', () => labelView);
+        events.on('labels.setViewMode', (mode: LabelViewMode) => setLabelView(mode));
+        events.function('labels.codes', (splat: Splat) => {
+            const codes = codesFor(splat);
+            return codes ? { version: codes.version, words: codes.words } : null;
+        });
+        // the boundary grid cell in scene units, or null for the default; the
+        // band is recomputed from the positions already read
+        events.on('labels.setBoundaryCell', (cell: number | null) => {
+            boundaryCell = cell && cell > 0 ? cell : null;
+            const splat = activeSplat();
+            const codes = splat && codesFor(splat, false);
+            if (codes && codes.boundary !== 'pending') codes.boundary = 'none';
+            if (splat) codesFor(splat);
+            updateViewStatus();
+        });
+        // counts for the active layer, for tests and reports
+        events.function('labels.stats', () => {
+            const splat = activeSplat();
+            const codes = splat && codesFor(splat, false);
+            if (!codes) return null;
+            return {
+                mode: labelView,
+                ...labelCodeStats(codes.bytes, codes.numRows),
+                boundaryState: codes.boundary,
+                boundaryCell: codes.cell ?? null,
+                boundaryMs: codes.boundaryMs ?? null
+            };
+        });
 
         // select every Gaussian whose label equals obj.object_id (object-list button)
         const selectObject = (obj: ManifestObject) => {
@@ -245,8 +456,17 @@ class ObjectPanel extends Container {
                 // build one button per manifest object
                 showObjects(manifest.objects ?? []);
 
+                // label view codes of the old labels are stale; colours follow manifest order
+                generation++;
+                codesBySource = new WeakMap();
+                listedIds = (manifest.objects ?? []).map((o: ManifestObject) => o.object_id);
+                events.fire('labels.codesChanged');
+
                 // show which method produced the labels (week-2 stretch goal)
                 status.text = `${manifest.objects?.length ?? 0} objects · labels by ${manifest.labels?.method ?? 'unknown'}`;
+                const splat = activeSplat();
+                if (splat) codesFor(splat);
+                updateViewStatus();
             } catch (err) {
                 // invalid JSON, wrong dtype, wrong count, etc.
                 status.text = `Load failed: ${(err as Error).message}`;

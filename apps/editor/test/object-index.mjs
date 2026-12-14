@@ -3,6 +3,16 @@ import assert from 'node:assert/strict';
 import { SelectObjectOp } from './.build/src/edit-ops.js';
 import { GaussianInstances } from './.build/src/gaussian-instances.js';
 import { IndexRanges } from './.build/src/index-ranges.js';
+import {
+    LABEL_BOUNDARY,
+    LABEL_CLASS_BACKGROUND,
+    LABEL_CLASS_OBJECT_BASE,
+    LABEL_CLASS_UNKNOWN,
+    defaultBoundaryCell,
+    labelCodes,
+    labelCodeStats,
+    markBoundaries
+} from './.build/src/label-view.js';
 import { ObjectIndex, isReservedObjectId } from './.build/src/object-index.js';
 import { pickWeight, voteWinner } from './.build/src/pick-vote.js';
 import { State } from './.build/src/splat-state.js';
@@ -179,6 +189,61 @@ const checks = {
         assert.deepEqual(selected(splat), [0]);
         assert.equal(splat.instances.numSelected, 1);
         assert.equal(splat.instances.numLocked, 1);
+    },
+
+    'labelCodes classes rows as background, unknown or a listed object slot, through the row order'() {
+        // file labels: 0 background, 7 and 9 listed, 4 unlisted, 65535 reserved
+        const labels = Uint16Array.of(7, 0, 4, 9, 65535, 7);
+        const order = Uint32Array.of(5, 4, 3, 2, 1, 0);
+        const codes = labelCodes(ObjectIndex.build(labels, order), [9, 7]);
+        assert.equal(codes.length, 8);
+        // editor rows: file rows 5 4 3 2 1 0 = labels 7 65535 9 4 0 7
+        assert.deepEqual(Array.from(codes.subarray(0, 6)), [
+            LABEL_CLASS_OBJECT_BASE + 1,
+            LABEL_CLASS_UNKNOWN,
+            LABEL_CLASS_OBJECT_BASE,
+            LABEL_CLASS_UNKNOWN,
+            LABEL_CLASS_BACKGROUND,
+            LABEL_CLASS_OBJECT_BASE + 1
+        ]);
+        assert.deepEqual(labelCodeStats(codes, 6), { background: 1, unknown: 2, objects: 3, boundary: 0 });
+    },
+
+    'markBoundaries marks both sides of an object edge only, and clears stale bits'() {
+        // a row of points 1 apart along x: object 0..4, background 5..9, an
+        // unknown point next to the background and a far unknown island
+        const xs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 50];
+        const codes = new Uint8Array(12);
+        codes.fill(LABEL_CLASS_OBJECT_BASE, 0, 5);
+        codes.fill(LABEL_CLASS_BACKGROUND, 5, 10);
+        codes[10] = LABEL_CLASS_UNKNOWN;
+        codes[11] = LABEL_CLASS_UNKNOWN | LABEL_BOUNDARY;
+        const positions = new Float32Array(xs.flatMap((x) => [x + 0.5, 0, 0]));
+        const count = markBoundaries(codes, positions, 12, 1);
+        const marked = Array.from(codes, (c, i) => (c & LABEL_BOUNDARY ? i : -1)).filter((i) => i >= 0);
+        // a row sees its own cell and the next one either way: only rows 4 and 5
+        // touch across the edge; the unknown/background border is not reported
+        assert.deepEqual(marked, [4, 5]);
+        assert.equal(count, 2);
+        // the class bits are untouched; a non-finite position is skipped
+        assert.equal(codes[11], LABEL_CLASS_UNKNOWN);
+        positions[0] = NaN;
+        codes[1] = LABEL_CLASS_BACKGROUND;
+        markBoundaries(codes, positions, 12, 1);
+        assert.equal(codes[0] & LABEL_BOUNDARY, 0);
+        assert.notEqual(codes[1] & LABEL_BOUNDARY, 0);
+        assert.throws(() => markBoundaries(codes, positions, 12, 0), /positive/);
+    },
+
+    'defaultBoundaryCell ignores a few far-away object Gaussians'() {
+        // 100 object rows 0.01 apart along x, one stray object row at x = 1000
+        const n = 101;
+        const codes = new Uint8Array(n).fill(LABEL_CLASS_OBJECT_BASE);
+        const positions = new Float32Array(n * 3);
+        for (let i = 0; i < 100; ++i) positions[i * 3] = i * 0.01;
+        positions[100 * 3] = 1000;
+        const cell = defaultBoundaryCell(codes, positions, n);
+        assert.ok(cell > 0.002 && cell < 0.01, `cell ${cell}`);
     }
 };
 

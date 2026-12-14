@@ -155,7 +155,9 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         'selection.changed',
         'selection.useDepth',
         'tool.coordSpace',
-        'colorPanel.pendingChanged'
+        'colorPanel.pendingChanged',
+        'labels.viewMode',
+        'labels.codesChanged'
     ].forEach((eventName) => {
         events.on(eventName, () => {
             scene.forceRender = true;
@@ -909,6 +911,8 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
         const nx = Math.max(0, Math.min(1, point.x));
         const ny = Math.max(0, Math.min(1, point.y));
         const radius = (events.invoke('objects.pickRadius') as number | undefined) ?? 0;
+        // 0, or the alpha below which a Gaussian is too faint to be clicked (object panel)
+        const minAlpha = (events.invoke('objects.pickMinAlpha') as number | undefined) ?? 0;
 
         return runSelectionGesture(scene.commandQueue, {
             snapshot: gestureSnapshot,
@@ -939,7 +943,8 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                         (x0 + 0.25) / width,
                         (y0 + 0.25) / height,
                         (x1 - x0 - 0.5) / width,
-                        (y1 - y0 - 0.5) / height
+                        (y1 - y0 - 0.5) / height,
+                        minAlpha
                     );
 
                     const isInstance = (id: number | undefined) =>
