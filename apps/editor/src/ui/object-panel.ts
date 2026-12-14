@@ -15,13 +15,7 @@ import type { ChunkSource } from '@playcanvas/splat-transform';
 
 import type { Events } from '../events';
 import { PermutedChunkSource } from '../io';
-import {
-    LABEL_VIEW_MODES,
-    defaultBoundaryCell,
-    labelCodes,
-    labelCodeStats,
-    markBoundaries
-} from '../label-view';
+import { LABEL_VIEW_MODES, defaultBoundaryCell, labelCodes, labelCodeStats, markBoundaries } from '../label-view';
 import type { LabelViewMode } from '../label-view';
 import { isReservedObjectId, ObjectIndex } from '../object-index';
 import { PICK_RADIUS_VOTE } from '../pick-vote';
@@ -109,7 +103,8 @@ class ObjectPanel extends Container {
         let pickMinAlpha = 0;
         const faintMode = new Button({ text: 'Faint Gaussians: clickable' });
         const showFaintMode = () => {
-            faintMode.text = pickMinAlpha > 0 ? `Faint Gaussians: skipped (α < ${pickMinAlpha})` : 'Faint Gaussians: clickable';
+            faintMode.text =
+                pickMinAlpha > 0 ? `Faint Gaussians: skipped (α < ${pickMinAlpha})` : 'Faint Gaussians: clickable';
         };
         faintMode.on('click', () => {
             pickMinAlpha = pickMinAlpha ? 0 : PICK_MIN_ALPHA;

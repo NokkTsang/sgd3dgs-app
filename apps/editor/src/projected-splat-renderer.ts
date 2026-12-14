@@ -980,7 +980,7 @@ class ProjectedSplatRenderer {
         const antiAlias = events.invoke('view.antiAlias');
         // SGD3DGS live label view (label-view.ts); 0 when the object panel is absent
         const labelMode = events.functions.has('labels.viewMode')
-            ? LABEL_MODE_UNIFORM[events.invoke('labels.viewMode') as LabelViewMode] ?? 0
+            ? (LABEL_MODE_UNIFORM[events.invoke('labels.viewMode') as LabelViewMode] ?? 0)
             : 0;
         // Size culling is visual only: selection and depth queries need every footprint.
         const minPixelSize = forPick ? 0 : ((events.invoke('view.minPixelSize') as number) ?? 0);
