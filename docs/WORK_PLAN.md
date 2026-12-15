@@ -325,7 +325,7 @@ bad selection without retraining everything.
 | Person 2 | Harden neighbourhood click voting, ambiguity handling, and pivot computation against floaters. Keep thresholds visible/configurable. | Results on easy and difficult click suites with chosen defaults. |
 | Person 3 | Produce labels for at least five objects and test multi-click behavior on two difficult objects. Record where additional clicks help or hurt. | Multi-object experiment and masks/provenance. |
 | Person 4 | Version corrected labels as derived artifacts, preserving their parent method/run and a compact correction log. | Schema-compatible artifact record and tests. |
-| Person 5 | Test one automatic repair operation: remote-island reassignment or merge of strongly overlapping split IDs. Never modify without a preview. | Before/after report and conservative acceptance rule. |
+| Person 5 | Test confidence-guided spatial region growing: start from high-confidence object Gaussians and add connected lower-confidence neighbours. Preserve the original labels and never apply the candidate without a preview. | Comparison against the raw baseline, before/after preview, and conservative adopt/reject rule. |
 | Person 6 | Build a small segmentation scorecard: rendered-mask IoU where labels exist, object purity/coverage proxy, selected count, and correction effort. | Scorecard for five objects and a prioritized failure list. |
 
 ### Core exit criteria
