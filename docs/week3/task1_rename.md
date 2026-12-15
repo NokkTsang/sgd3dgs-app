@@ -21,13 +21,8 @@
 - This still uses the dummy .npy and scene.json files created last week, which should be replaced with the actual files determined by the group 
 - Before that happen I kept using these dummy files
 
-![Selecting Gaussians](./gaussianSelection.png)
-- The buttom bar has now an 'object Selection' tool (shortcut: K)
-- For now, the dummy .npy file only assigns an object id to certain gaussians inside of the bowl
-- when the tool is selected, the user can click on a gaussian in the bowl and every
- one of them with the same object_id will be selected
-- clicking elsewhere (when still with the 'object Selection' tool) will deselect the gaussians
-- Keep in mind that this uses the dummy files and not the ones done by person 4
+The original dummy-fixture screenshot is intentionally kept out of Git.
+Canonical visual evidence belongs in the shared artifact repository.
 
 ## How to select an object by clicking
 

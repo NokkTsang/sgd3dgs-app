@@ -10,10 +10,8 @@ which sets an object_id for every gaussian on the scene
 - object-panel.ts creates a panel and button to upload the .npy and scene.json files (both at the same time)
 - this file also corrects the mapping for the correct selection of gaussians (explained later)
 
-![Selected Gaussians](./week2_selected_gaussians.png)
-- Left red box: shows the added panel with the button for uploading the .npy and scene.json files 
-- Center red box: shows the selected gaussians that fell inside the predetermined box (as this box's half
-sits over the surface, where there were no gaussians, only one half contains gaussians)
+The original fixture screenshot is intentionally kept out of Git. Canonical
+visual evidence belongs in the shared artifact repository.
 
 ## Mapping labels to editor Gaussians
 
