@@ -8,6 +8,14 @@
 //
 // <scene-dir> holds point_cloud.ply and scene.json; <labels.npy> is a file name inside it.
 // CHROME_PATH overrides the browser. The camera poses are for the ramen scene.
+// TARGET_ID is the object used for the robustness checks (default: the first object whose name
+// contains "bowl", else 108). Objects whose `movable` is omitted count as movable (the schema
+// default).
+//
+// With a single listed object (a canonical package such as the Week 4 bowl), all easy clicks go
+// to that object, spread at least 40 px apart, and the checks that need a second object are
+// reported as skipped. A run that finds fewer than EASY_COUNT easy clicks says so and marks the
+// easy-click result incomplete rather than scoring it against a smaller denominator.
 //
 // Ground truth for "which object is under this pixel" is the editor's own selection render:
 // each object is selected through the Objects list and rendered in `selection` mode, and a
@@ -213,6 +221,7 @@ try {
         // click-to-highlight timing: pointerup to the selection change, and to two frames later
         window.__lat = [];
         let t0 = 0;
+        window.__resetClick = () => { t0 = 0; };
         addEventListener('pointerup', () => { t0 = performance.now(); }, true);
         editor.on('selectionChanged', () => {
             // a change long after the last click came from something else (a tool call, undo)
@@ -245,8 +254,10 @@ try {
     };
 
     const manifest = JSON.parse(await fsp.readFile(path.join(sceneDir, 'scene.json'), 'utf8'));
-    const objects = manifest.objects.filter((o) => o.movable);
+    const objects = manifest.objects.filter((o) => o.movable !== false);
     const nameToId = new Map(manifest.objects.map((o) => [o.name, o.object_id]));
+    const TARGET = +(process.env.TARGET_ID ?? objects.find((o) => /bowl/i.test(o.name))?.object_id ?? 108);
+    const single = objects.length === 1;
     console.log('reading the PLY and labels for ground truth ...');
     const oracle = await readOracle();
 
@@ -294,7 +305,13 @@ try {
     const setPose = async (name) => { await call('set_camera', poses[name]); await delay(1500); };
 
     // one real mouse click; returns what the editor did and the timing of the highlight
-    const click = async (x, y) => {
+    const click = async (x, y, clearFirst = false) => {
+        if (clearFirst) {
+            // one listed object: start from no selection so the click changes it and is timed
+            await call('set_selection', { layer: layer.id, mode: 'none' });
+            await busyWait();
+            await page('window.__resetClick()');
+        }
         const before = await page('window.__lat.length');
         await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
         await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
@@ -355,29 +372,37 @@ try {
     // ---- phase 2: choose the easy clicks ---------------------------------------------
     // clear of the scene panel (330 px wide), the top bars, the gizmo, the right toolbar and the bottom toolbar
     const allowed = { x0: 345, x1: W - 79, y0: 130, y1: H - 76 };
-    const candidates = (poseName, id, exclude = []) => {
+    const candidates = (poseName, id, exclude = [], spacing = 150) => {
         const { owner, dist } = maps[poseName];
         let best = null;
         for (let y = allowed.y0; y <= allowed.y1; y++) {
             for (let x = allowed.x0; x <= allowed.x1; x++) {
                 const p = y * W + x;
                 if (owner[p] !== id || dist[p] < EASY_MIN_DEPTH) continue;
-                if (exclude.some((e) => Math.hypot(e.x - x, e.y - y) < 150)) continue;
+                if (exclude.some((e) => Math.hypot(e.x - x, e.y - y) < spacing)) continue;
                 if (!best || dist[p] > best.depth) best = { pose: poseName, id, x, y, depth: dist[p] };
             }
         }
         return best;
     };
+    const perPoseInSingle = Math.ceil(EASY_COUNT / Object.keys(poses).length);
     const pool = [];
     for (const o of objects) {
         for (const name of Object.keys(poses)) {
             const first = candidates(name, o.object_id);
             if (!first) continue;
             pool.push(first);
+            if (single) {
+                const taken = [first];
+                for (let next; taken.length < perPoseInSingle && (next = candidates(name, o.object_id, taken, 40));) taken.push(next);
+                pool.push(...taken.slice(1));
+                continue;
+            }
             const second = candidates(name, o.object_id, [first]);
             if (second) pool.push(second);
         }
     }
+    const perObjectCap = single ? EASY_COUNT : 3;
     const chosen = [];
     const perId = new Map();
     const take = (c) => { chosen.push(c); perId.set(c.id, (perId.get(c.id) ?? 0) + 1); };
@@ -387,7 +412,7 @@ try {
     }
     for (const c of pool.slice().sort((a, b) => b.depth - a.depth)) {
         if (chosen.length >= EASY_COUNT) break;
-        if (chosen.includes(c) || (perId.get(c.id) ?? 0) >= 3) continue;
+        if (chosen.includes(c) || (perId.get(c.id) ?? 0) >= perObjectCap) continue;
         take(c);
     }
     chosen.sort((a, b) => a.pose.localeCompare(b.pose));
@@ -404,6 +429,10 @@ try {
     ordered.forEach((c, i) => { c.n = i + 1; });
     const objectsWithoutEasyPoint = objects.filter((o) => !pool.some((c) => c.id === o.object_id)).map((o) => o.object_id);
     console.log(`easy clicks: ${ordered.length}, objects without an easy point: [${objectsWithoutEasyPoint}]`);
+    const easyComplete = ordered.length >= EASY_COUNT;
+    if (!easyComplete) {
+        console.warn(`WARNING: only ${ordered.length} of ${EASY_COUNT} easy clicks found; the easy-click criterion cannot be evaluated on this run`);
+    }
 
     // ---- screenshots of the setup ---------------------------------------------------------
     await toolOn();
@@ -433,17 +462,17 @@ try {
     counting = true;
     const resourcesBefore = await page(`performance.getEntriesByType('resource').length`);
     const easy = [];
-    const shotsOf = new Set(['108', String(ordered.find((c) => c.id !== 108)?.id)]);
+    const shotsOf = new Set([String(TARGET), String(ordered.find((c) => c.id !== TARGET)?.id)]);
     const shotDone = new Set();
     for (const name of Object.keys(poses)) {
         await setPose(name);
         for (const c of ordered.filter((e) => e.pose === name)) {
-            const r = await click(c.x, c.y);
+            const r = await click(c.x, c.y, single);
             const ok = r.id === c.id && matchesFile(r, c.id);
             easy.push({ n: c.n, pose: name, x: c.x, y: c.y, depth: c.depth, expected: c.id, actual: r.id, unlistedLabel: r.unlistedLabel, selected: r.selected, matchesFile: r.id === c.id ? matchesFile(r, c.id) : null, pass: ok, latency: r.latency });
             if (name === 'overview' && shotsOf.has(String(c.id)) && !shotDone.has(c.id)) {
                 shotDone.add(c.id);
-                await shot(`04_click_${manifest.objects.find((o) => o.object_id === c.id).name}_${mode}`, [{ x: c.x, y: c.y }]);
+                await shot(`04_click_${manifest.objects.find((o) => o.object_id === c.id).name.replace(/\s+/g, '_')}_${mode}`, [{ x: c.x, y: c.y }]);
             }
         }
     }
@@ -453,7 +482,7 @@ try {
             await setPose(name);
             await call('set_selection', { layer: layer.id, mode: 'none' });
             for (const c of ordered.filter((e) => e.pose === name)) {
-                const r = await click(c.x, c.y);
+                const r = await click(c.x, c.y, single);
                 latencyClicks.push({ pose: name, expected: c.id, actual: r.id, latency: r.latency });
             }
         }
@@ -507,8 +536,11 @@ try {
     const robustness = [];
     const check = (name, pass, detail) => { robustness.push({ name, pass, detail }); console.log(pass ? 'ok  ' : 'FAIL', name, JSON.stringify(detail)); };
     await setPose('overview');
-    const bowl = ordered.find((c) => c.pose === 'overview' && c.id === 108) ?? candidates('overview', 108);
-    const other = ordered.find((c) => c.pose === 'overview' && c.id !== 108);
+    // a bowl point the easy phase of this mode selected correctly, so a failed easy click
+    // does not cascade into every check below
+    const bowl = easy.find((e) => e.pose === 'overview' && e.expected === TARGET && e.pass)
+        ?? ordered.find((c) => c.pose === 'overview' && c.id === TARGET) ?? candidates('overview', TARGET);
+    const other = ordered.find((c) => c.pose === 'overview' && c.id !== TARGET) ?? null;
     const emptyPoint = (() => {
         const { owner, dist } = maps.overview;
         let best = null;
@@ -519,20 +551,23 @@ try {
         return best;
     })();
     const sel = async () => (await layerInfo()).selected;
-    const bowlCount = oracle.stats.get(108).count;
-    const otherCount = oracle.stats.get(other.id).count;
+    const bowlCount = oracle.stats.get(TARGET).count;
+    const otherCount = other ? oracle.stats.get(other.id).count : null;
+    const skip = (name) => { robustness.push({ name, pass: null, detail: 'skipped: only one listed object' }); console.log('skip', name); };
     await call('set_selection', { layer: layer.id, mode: 'none' });
 
     let r = await click(bowl.x, bowl.y);
-    check('click selects the whole object', r.id === 108 && matchesFile(r, 108), { selected: r.selected });
+    check('click selects the whole object', r.id === TARGET && matchesFile(r, TARGET), { selected: r.selected });
     await call('undo'); await busyWait();
     const afterUndo = await sel();
     await call('redo'); await busyWait();
     const afterRedo = await sel();
     check('undo clears it and redo restores it', afterUndo === 0 && afterRedo === bowlCount, { afterUndo, afterRedo });
 
-    r = await click(other.x, other.y);
-    check('clicking another object replaces the selection', r.id === other.id && matchesFile(r, other.id), { selected: r.selected, expected: otherCount });
+    if (other) {
+        r = await click(other.x, other.y);
+        check('clicking another object replaces the selection', r.id === other.id && matchesFile(r, other.id), { selected: r.selected, expected: otherCount });
+    } else skip('clicking another object replaces the selection');
 
     await call('set_selection', { layer: layer.id, mode: 'none' }); await busyWait();
     await click(bowl.x, bowl.y);
@@ -552,10 +587,11 @@ try {
     await call('set_selection', { layer: layer.id, mode: 'none' }); await busyWait();
     await click(bowl.x, bowl.y);
     if ((await sel()) !== bowlCount) console.log('note: the bowl was not selected before the drag check');
-    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: other.x, y: other.y });
-    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: other.x, y: other.y, button: 'left', buttons: 1, clickCount: 1 });
-    for (let i = 1; i <= 8; i++) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: other.x + i * 10, y: other.y + i * 4, buttons: 1 });
-    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: other.x + 80, y: other.y + 32, button: 'left', buttons: 0, clickCount: 1 });
+    const from = other ?? emptyPoint;
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1 });
+    for (let i = 1; i <= 8; i++) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x + i * 10, y: from.y + i * 4, buttons: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: from.x + 80, y: from.y + 32, button: 'left', buttons: 0, clickCount: 1 });
     await busyWait();
     const camAfter = (await call('get_scene')).camera;
     const moved = Math.hypot(...camAfter.position.map((v, i) => v - camBefore.position[i])) > 1e-3 || Math.abs(camAfter.azimuth - camBefore.azimuth) > 0.1;
@@ -567,17 +603,19 @@ try {
     await click(bowl.x, bowl.y);
     await call('delete_selection', { layer: layer.id }); await busyWait();
     const deleted = (await layerInfo());
-    r = await click(other.x, other.y);
-    check('after deleting an object, another object is still picked correctly', r.id === other.id && matchesFile(r, other.id), { total: deleted.total, deleted: totalBefore - deleted.total, selected: r.selected });
-    await call('undo'); await busyWait(); // the click
+    if (other) {
+        r = await click(other.x, other.y);
+        check('after deleting an object, another object is still picked correctly', r.id === other.id && matchesFile(r, other.id), { total: deleted.total, deleted: totalBefore - deleted.total, selected: r.selected });
+        await call('undo'); await busyWait(); // the click
+    } else skip('after deleting an object, another object is still picked correctly');
     await call('undo'); await busyWait(); // the delete
     await call('set_selection', { layer: layer.id, mode: 'none' }); await busyWait();
     r = await click(bowl.x, bowl.y);
-    check('after undoing the delete (restored rows), the object is picked correctly', r.id === 108 && matchesFile(r, 108), { total: (await layerInfo()).total, selected: r.selected });
+    check('after undoing the delete (restored rows), the object is picked correctly', r.id === TARGET && matchesFile(r, TARGET), { total: (await layerInfo()).total, selected: r.selected });
     await shot(`06_after_delete_restore_click_bowl_${mode}`, [{ x: bowl.x, y: bowl.y }]);
     await call('set_selection', { layer: layer.id, mode: 'none' });
     counting = false;
-    return { pickMode: mode, easy: { count: easy.length, passed: easy.filter((e) => e.pass).length, clicks: easy }, latency, network, sweep: { ...sweepSummary, differences: failures }, robustness };
+    return { pickMode: mode, easy: { count: easy.length, required: EASY_COUNT, complete: easy.length >= EASY_COUNT, passed: easy.filter((e) => e.pass).length, clicks: easy }, latency, network, sweep: { ...sweepSummary, differences: failures }, robustness };
     };
 
     const modes = {};
@@ -602,7 +640,7 @@ try {
         date: new Date().toISOString(), scene: manifest.scene_id, labels: labelsName, labelMethod: manifest.labels.method, gaussians: oracle.count,
         machine, viewport: { width: W, height: H }, poses: Object.fromEntries(Object.entries(poses).map(([k, v]) => [k, v])),
         objects: objects.map((o) => ({ object_id: o.object_id, name: o.name, gaussians: oracle.stats.get(o.object_id).count, visiblePixels: Object.fromEntries(Object.keys(poses).map((k) => [k, maps[k].areas[o.object_id]])) })),
-        easyClickSetup: { minDepthPx: EASY_MIN_DEPTH, objectsWithoutEasyPoint, points: ordered.map((c) => ({ n: c.n, pose: c.pose, x: c.x, y: c.y, depthPx: c.depth, expected: c.id })) },
+        easyClickSetup: { minDepthPx: EASY_MIN_DEPTH, required: EASY_COUNT, complete: easyComplete, objectsWithoutEasyPoint, points: ordered.map((c) => ({ n: c.n, pose: c.pose, x: c.x, y: c.y, depthPx: c.depth, expected: c.id })) },
         modes, failureShots: failShots
     };
     await fsp.writeFile(path.join(outDir, 'results.json'), JSON.stringify(results, null, 2));

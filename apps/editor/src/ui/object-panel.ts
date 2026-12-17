@@ -132,15 +132,23 @@ class ObjectPanel extends Container {
                 return;
             }
 
-            const instances = index.instanceIndices(obj.object_id, splat.instances);
-
-            // existing editor command (editor.ts, 'select.mask'): wraps the indices in a
-            // SelectOp, applies it to the active layer and records it for undo.
-            // 'set' makes the selection equal to this object (replacing the old one)
-            events.fire('select.mask', 'set', instances);
-
-            // report what happened
-            status.text = `${obj.name}: ${instances.length} Gaussians selected`;
+            // editor.ts 'select.objectInstances': the indices are mapped and the undoable
+            // 'set' op is built in its command slot, so it replaces whatever selection the
+            // commands queued ahead of it (e.g. another object button) leave behind
+            events
+                .invoke<Promise<void>>('select.objectInstances', (target: Splat) => {
+                    const targetIndex = objectIndexFor(target);
+                    if (typeof targetIndex === 'string') {
+                        status.text = targetIndex;
+                        return null;
+                    }
+                    const instances = targetIndex.instanceIndices(obj.object_id, target.instances);
+                    status.text = `${obj.name}: ${instances.length} Gaussians selected`;
+                    return instances;
+                })
+                .catch((err: Error) => {
+                    status.text = `Selection failed: ${err.message}`;
+                });
         };
 
         // The selectable object a viewport pick landed on: the id of the clicked
@@ -184,12 +192,14 @@ class ObjectPanel extends Container {
         });
 
         // rebuild the list of object buttons from the manifest
-        const showObjects = (objects: ManifestObject[]) => {
+        const showObjects = (objects: (Omit<ManifestObject, 'movable'> & { movable?: boolean })[]) => {
             // remove buttons from a previously loaded manifest
             list.clear();
             objectsById.clear();
 
-            for (const obj of objects) {
+            for (const entry of objects) {
+                // the schema defaults an omitted `movable` to true; JSON.parse does not
+                const obj = { ...entry, movable: entry.movable ?? true };
                 objectsById.set(obj.object_id, obj);
 
                 // one button per object, labelled "name (#id)"
