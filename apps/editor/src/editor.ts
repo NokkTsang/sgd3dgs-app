@@ -6,7 +6,7 @@ import type { GradeParams } from './color-grade';
 import type { CommandContext } from './command-queue';
 import type { IntersectOptions } from './data-processor/intersect';
 import type { EditHistory } from './edit-history';
-import { SelectObjectOp, SelectOp, SetLocalFrameOp } from './edit-ops';
+import { SelectOp, SetLocalFrameOp } from './edit-ops';
 import { intersectSelect, PUBLIC_OP } from './editor-api';
 import type { EditorAPI, ScreenRect } from './editor-api';
 import { EditorError } from './editor-command';
@@ -15,6 +15,7 @@ import type { Element } from './element';
 import { ElementType } from './element';
 import type { Events } from './events';
 import type { GridPlane } from './infinite-grid';
+import { applyObjectSelection, queueObjectSelection } from './object-selection';
 import { pickWeight, voteWinner } from './pick-vote';
 import type { Scene } from './scene';
 import { runSelectionGesture } from './selection-gesture';
@@ -973,23 +974,18 @@ const registerEditorEvents = (events: Events, editHistory: EditHistory, scene: S
                         ? (events.invoke('objects.pick', splat, instance) as Uint32Array | null)
                         : null;
 
-                    if (!object && splat.numSelected === 0) {
-                        // nothing to clear: don't push a no-op onto the undo stack
-                        continue;
-                    }
-
-                    // built here, inside the command slot, so it records the flags as they are now
-                    const op = new SelectObjectOp(splat, object ?? new Uint32Array(0), 'set');
-                    if (op.toSelect.empty && op.toDeselect.empty) {
-                        // the clicked object is already exactly the selection
-                        op.destroy();
-                        continue;
-                    }
-
-                    await ctx.apply(op);
+                    await applyObjectSelection(ctx, splat, object);
                 }
             }
         });
+    });
+
+    // Objects-list selection: `resolve` maps a target layer to the object's
+    // instance indices inside the command slot, so selections queued while the
+    // queue is busy each replace the one before rather than all applying
+    // against the flags as they were when the buttons were clicked
+    events.function('select.objectInstances', (resolve: (splat: Splat) => Uint32Array | null) => {
+        return queueObjectSelection(scene.commandQueue, () => selectedSplats().filter((splat) => splat.scene), resolve);
     });
 
     // Eyedropper selection with SelectOp so undo/redo and selection state updates remain consistent.

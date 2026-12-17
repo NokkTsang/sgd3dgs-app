@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 
+import { CommandQueue } from './.build/src/command-queue.js';
+import { EditHistory } from './.build/src/edit-history.js';
 import { SelectObjectOp } from './.build/src/edit-ops.js';
+import { Events } from './.build/src/events.js';
 import { GaussianInstances } from './.build/src/gaussian-instances.js';
 import { IndexRanges } from './.build/src/index-ranges.js';
 import {
@@ -14,6 +17,7 @@ import {
     markBoundaries
 } from './.build/src/label-view.js';
 import { ObjectIndex, isReservedObjectId } from './.build/src/object-index.js';
+import { applyObjectSelection, queueObjectSelection } from './.build/src/object-selection.js';
 import { pickWeight, voteWinner } from './.build/src/pick-vote.js';
 import { State } from './.build/src/splat-state.js';
 
@@ -147,6 +151,42 @@ const checks = {
         );
         assert.deepEqual(Array.from(index.instanceIndices(1, instances)), [0, 1, 2]);
         assert.deepEqual(Array.from(index.instanceIndices(2, instances)), []);
+    },
+
+    async 'queued object selections each replace the selection the one before leaves'() {
+        // the Objects list clicked A then B while the queue was busy: B must end up alone
+        const events = new Events();
+        const queue = new CommandQueue();
+        const history = new EditHistory(events, queue);
+        const splat = makeSplat(8);
+        const gate = new Promise((resolve) => setTimeout(resolve, 0));
+        const busy = queue.enqueue(() => gate);
+
+        const a = queueObjectSelection(queue, () => [splat], () => Uint32Array.of(0, 1));
+        const b = queueObjectSelection(queue, () => [splat], () => Uint32Array.of(4, 5));
+        await Promise.all([busy, a, b]);
+        assert.deepEqual(selected(splat), [4, 5]);
+
+        await history.undo();
+        assert.deepEqual(selected(splat), [0, 1]);
+        await history.undo();
+        assert.deepEqual(selected(splat), []);
+    },
+
+    async 'applyObjectSelection adds no undo entry when the selection would not change'() {
+        const events = new Events();
+        const queue = new CommandQueue();
+        const history = new EditHistory(events, queue);
+        const splat = makeSplat(4);
+
+        await queue.enqueue((ctx) => applyObjectSelection(ctx, splat, null));
+        assert.equal(history.cursor, 0);
+        await queue.enqueue((ctx) => applyObjectSelection(ctx, splat, Uint32Array.of(2)));
+        await queue.enqueue((ctx) => applyObjectSelection(ctx, splat, Uint32Array.of(2)));
+        assert.equal(history.cursor, 1);
+        await queue.enqueue((ctx) => applyObjectSelection(ctx, splat, null));
+        assert.deepEqual(selected(splat), []);
+        assert.equal(history.cursor, 2);
     },
 
     async 'SelectObjectOp set replaces the selection and undo restores it'() {

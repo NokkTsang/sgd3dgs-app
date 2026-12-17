@@ -11,10 +11,12 @@
 // TARGET_ID is the object used for the robustness checks (default: the first object whose name
 // contains "bowl", else 108). PICK_MIN_ALPHA sets the object panel's faint-Gaussian threshold
 // (default 0: every Gaussian can be clicked). The camera poses are for the ramen scene.
+// Objects whose `movable` is omitted count as movable (the schema default).
 //
 // With a single listed object (a canonical package such as the Week 4 bowl), all easy clicks go
 // to that object, spread at least 40 px apart, and the checks that need a second object are
-// reported as skipped.
+// reported as skipped. A run that finds fewer than EASY_COUNT easy clicks says so and marks the
+// easy-click result incomplete rather than scoring it against a smaller denominator.
 //
 // Ground truth for "which object is under this pixel" is the editor's own selection render:
 // each object is selected through the Objects list and rendered in `selection` mode, and a
@@ -255,7 +257,7 @@ try {
     };
 
     const manifest = JSON.parse(await fsp.readFile(path.join(sceneDir, 'scene.json'), 'utf8'));
-    const objects = manifest.objects.filter((o) => o.movable);
+    const objects = manifest.objects.filter((o) => o.movable !== false);
     const nameToId = new Map(manifest.objects.map((o) => [o.name, o.object_id]));
     const TARGET = +(process.env.TARGET_ID ?? objects.find((o) => /bowl/i.test(o.name))?.object_id ?? 108);
     const single = objects.length === 1;
@@ -434,6 +436,10 @@ try {
     ordered.forEach((c, i) => { c.n = i + 1; });
     const objectsWithoutEasyPoint = objects.filter((o) => !pool.some((c) => c.id === o.object_id)).map((o) => o.object_id);
     console.log(`easy clicks: ${ordered.length}, objects without an easy point: [${objectsWithoutEasyPoint}]`);
+    const easyComplete = ordered.length >= EASY_COUNT;
+    if (!easyComplete) {
+        console.warn(`WARNING: only ${ordered.length} of ${EASY_COUNT} easy clicks found; the easy-click criterion cannot be evaluated on this run`);
+    }
 
     // ---- screenshots of the setup ---------------------------------------------------------
     await toolOn();
@@ -616,7 +622,7 @@ try {
     await shot(`06_after_delete_restore_click_bowl_${mode}`, [{ x: bowl.x, y: bowl.y }]);
     await call('set_selection', { layer: layer.id, mode: 'none' });
     counting = false;
-    return { pickMode: mode, easy: { count: easy.length, passed: easy.filter((e) => e.pass).length, clicks: easy }, latency, network, sweep: { ...sweepSummary, differences: failures }, robustness };
+    return { pickMode: mode, easy: { count: easy.length, required: EASY_COUNT, complete: easy.length >= EASY_COUNT, passed: easy.filter((e) => e.pass).length, clicks: easy }, latency, network, sweep: { ...sweepSummary, differences: failures }, robustness };
     };
 
     const modes = {};
@@ -641,7 +647,7 @@ try {
         date: new Date().toISOString(), scene: manifest.scene_id, labels: labelsName, labelMethod: manifest.labels.method, gaussians: oracle.count, pickMinAlpha,
         machine, viewport: { width: W, height: H }, poses: Object.fromEntries(Object.entries(poses).map(([k, v]) => [k, v])),
         objects: objects.map((o) => ({ object_id: o.object_id, name: o.name, gaussians: oracle.stats.get(o.object_id).count, visiblePixels: Object.fromEntries(Object.keys(poses).map((k) => [k, maps[k].areas[o.object_id]])) })),
-        easyClickSetup: { minDepthPx: EASY_MIN_DEPTH, objectsWithoutEasyPoint, points: ordered.map((c) => ({ n: c.n, pose: c.pose, x: c.x, y: c.y, depthPx: c.depth, expected: c.id })) },
+        easyClickSetup: { minDepthPx: EASY_MIN_DEPTH, required: EASY_COUNT, complete: easyComplete, objectsWithoutEasyPoint, points: ordered.map((c) => ({ n: c.n, pose: c.pose, x: c.x, y: c.y, depthPx: c.depth, expected: c.id })) },
         modes, failureShots: failShots
     };
     await fsp.writeFile(path.join(outDir, 'results.json'), JSON.stringify(results, null, 2));

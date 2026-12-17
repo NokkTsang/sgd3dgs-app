@@ -201,5 +201,8 @@ editor.on('selectionChanged', () => {
 | `objects.idOf(splat, instance)` | Selectable object id of an editor instance, or `null` (reserved, unlisted or not movable). |
 | `objects.pick(splat, instance)` | Ascending instance indices of that instance's object, or `null`; sets the status line. |
 | `objects.pickRadius()` | `0` (single pixel) or `2` (5x5 vote), from the `Pick:` button. |
+| `select.objectInstances(resolve)` | Objects-list selection. `resolve(splat)` returns the object's instance indices (or `null` to skip) and runs inside the command slot, where the `SelectObjectOp` is also built, so quick clicks on two buttons leave only the second object selected. |
+
+Objects whose `movable` is omitted in `scene.json` are treated as movable, the schema default.
 
 Person 6: `results.json` carries the click-to-highlight samples and the network counts; the script is the repeatable protocol.
